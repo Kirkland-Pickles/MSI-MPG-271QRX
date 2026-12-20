@@ -127,6 +127,9 @@ pub fn display() -> Result<String> {
 pub trait Transport {
     fn query(&mut self, addr: &str) -> Result<Vec<u8>>;
     fn output(&mut self, data: &[u8]) -> Result<()>;
+    fn reconnect(&mut self) -> Result<()> {
+        self.check()
+    }
     fn read_led(&mut self) -> Result<[u8; 168]>;
     fn write_led(&mut self, p: &mut [u8; 168]) -> Result<()>;
     fn wait(&self, ms: u64) {
@@ -143,6 +146,14 @@ pub struct Usb {
 impl Usb {
     pub fn open() -> Result<Self> {
         let lock = Lock::acquire(r"Local\OpenMonitorControl-1462-3fa4")?;
+        let mut dev = Self {
+            file: Self::open_file()?,
+            _lock: lock,
+        };
+        dev.verify_model()?;
+        Ok(dev)
+    }
+    fn open_file() -> Result<OwnedHandle> {
         let paths = enumerate(true)?;
         ensure!(!paths.is_empty(), "USB disconnected");
         ensure!(paths.len() == 1, "Multiple USB connections");
@@ -168,12 +179,14 @@ impl Usb {
             } && string(&product) == "MSI Monitor MPG 271QRX QD-OLED",
             "Unsupported monitor connected"
         );
-        let mut dev = Self { file, _lock: lock };
+        Ok(file)
+    }
+    fn verify_model(&mut self) -> Result<()> {
         ensure!(
-            dev.query("00140")? == b"00\xaf",
+            self.query("00140")? == b"00\xaf",
             "Unsupported monitor connected"
         );
-        Ok(dev)
+        Ok(())
     }
     fn send_packet(&self, data: &[u8]) -> Result<()> {
         ensure!(data.len() <= 63, "Invalid output size");
@@ -222,6 +235,11 @@ impl Usb {
     }
 }
 impl Transport for Usb {
+    fn reconnect(&mut self) -> Result<()> {
+        self.check()?;
+        self.file = Self::open_file()?;
+        self.verify_model()
+    }
     fn read_led(&mut self) -> Result<[u8; 168]> {
         let _locks = Lock::exchange()?;
         let mut id = [255; 64];

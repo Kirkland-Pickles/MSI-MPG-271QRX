@@ -16,6 +16,9 @@ struct Mock {
     ignore: bool,
     missing_after_write: std::cell::Cell<usize>,
     ambiguous: bool,
+    stale_handle: bool,
+    missed_modes: usize,
+    mode_after_hdr: Option<i32>,
     led: [u8; 168],
 }
 impl Mock {
@@ -50,6 +53,9 @@ impl Mock {
             ignore: false,
             missing_after_write: Default::default(),
             ambiguous: false,
+            stale_handle: false,
+            missed_modes: 0,
+            mode_after_hdr: None,
             led: {
                 let mut led = [0; 168];
                 led[0] = 114;
@@ -83,8 +89,16 @@ impl Transport for Mock {
         }
         Ok(())
     }
+    fn reconnect(&mut self) -> Result<()> {
+        self.check()?;
+        self.stale_handle = false;
+        Ok(())
+    }
     fn wait(&self, _: u64) {}
     fn query(&mut self, a: &str) -> Result<Vec<u8>> {
+        if self.stale_handle && !self.writes.is_empty() {
+            anyhow::bail!("USB handle expired")
+        }
         if a == "00150" {
             return Ok(b"V23".to_vec());
         }
@@ -92,6 +106,10 @@ impl Transport for Mock {
             return Ok(b"109".to_vec());
         }
         if a == "00120" {
+            if self.missed_modes > 0 {
+                self.missed_modes -= 1;
+                anyhow::bail!("Mode query timed out")
+            }
             return Ok(vec![
                 48,
                 if self.family == GAME { 48 } else { 49 },
@@ -132,6 +150,11 @@ impl Transport for Mock {
             .iter()
             .find(|(_, a)| a.as_bytes() == &b[2..7])
             .unwrap();
+        if k == "DisplayHDR"
+            && let Some(slot) = self.mode_after_hdr
+        {
+            self.values.insert(self.family.into(), slot);
+        }
         if matches!(k.as_str(), GAME | PRO) {
             self.family = if k == GAME { GAME } else { PRO };
             self.values.insert("Brightness".into(), 75);
@@ -147,16 +170,25 @@ fn hdr_switch_waits_for_windows_without_repeating_the_write() -> Result<()> {
     m.values.insert("HDR".into(), 1);
     m.values.insert("DisplayHDR".into(), 1);
     m.missing_after_write.set(6);
+    m.stale_handle = true;
     let j = Job::Write(one("DisplayHDR", 0));
+    m.missed_modes = 1;
     let Event::State(s) = execute(&mut m, &j)? else {
         panic!()
     };
     assert_eq!(s.values["DisplayHDR"], 0);
+    assert_eq!(s.active, Some(GAME));
     assert_eq!(m.missing_after_write.get(), 0);
     assert_eq!(m.writes, [b"5b004:0000\r".to_vec()]);
     m.missing_after_write.set(4);
     assert_eq!(read_all(&mut m)?.values["DisplayHDR"], 0);
-    assert_eq!(m.writes.len(), 1);
+    m.missed_modes = 2;
+    let Event::State(peak) = execute(&mut m, &Job::Write(one("DisplayHDR", 1)))? else {
+        panic!()
+    };
+    assert_eq!(peak.values["DisplayHDR"], 1);
+    assert_eq!(peak.active, None);
+    assert_eq!(m.writes.len(), 2);
     let mut state = State::new(null_mut(), null_mut(), false);
     state.pending.push_back(j);
     assert!(state.busy());
@@ -190,6 +222,14 @@ fn hdr_display_errors_are_distinct_and_bounded() -> Result<()> {
     let e = execute(&mut m, &Job::Write(one("DisplayHDR", 0))).unwrap_err();
     assert!(e.to_string().contains("True Black 400"));
     assert_eq!(m.writes.len(), 2);
+    m.ignore = false;
+    m.mode_after_hdr = Some(1);
+    let mut preset = Profile::capture(&read_all(&mut m)?)?;
+    preset.settings.insert("DisplayHDR".into(), 0);
+    preset.settings.insert("FPSCounter".into(), 1);
+    assert!(switch(&mut m, GAME, 0, Some(&preset)).is_err());
+    assert_eq!(m.writes.len(), 3);
+    assert_eq!(m.values["FPSCounter"], 0);
     Ok(())
 }
 #[test]
@@ -318,6 +358,17 @@ fn qrx_shortcuts_and_picture_modes() -> Result<()> {
         s.trigger(name, false)?;
         assert_eq!(s.drafts.remove(k), Some(n));
     }
+    let mut monitor = Mock::new();
+    monitor.values.insert("HDR".into(), 1);
+    monitor.family = PRO;
+    monitor.values.insert(PRO.into(), 0);
+    assert_eq!(mode(&mut monitor)?, (GAME, 0));
+    monitor.missed_modes = 4;
+    let Event::State(switched) = execute(&mut monitor, &Job::Mode(PRO.into(), 2))? else {
+        panic!()
+    };
+    assert_eq!(switched.active, Some(PRO));
+    assert_eq!(switched.values[PRO], 2);
     s.snap.active = Some(PRO);
     s.snap.hdr = Some(true);
     s.snap.values.insert(PRO.into(), 3);
@@ -387,6 +438,8 @@ fn validate_before_writing() -> Result<()> {
     m.values.insert("HDR".into(), 1);
     for j in [
         Job::Write(one("Brightness", 51)),
+        Job::Write(one("Gamma", 3)),
+        Job::Write(one("HueG", 49)),
         Job::Write(one("PIPPBPOff", 2)),
         Job::Write(one("Contrast", 101)),
         Job::Write(one("MysticLight", 20)),
@@ -401,6 +454,10 @@ fn validate_before_writing() -> Result<()> {
     ] {
         assert!(execute(&mut m, &j).is_err(), "{j:?}");
     }
+    m.values.insert("HDR".into(), 0);
+    m.values.insert(GAME.into(), 1);
+    m.values.insert("SaturationG".into(), 160);
+    assert!(execute(&mut m, &Job::Write(one("SaturationR", 49))).is_err());
     assert!(m.writes.is_empty());
     Ok(())
 }
@@ -410,11 +467,13 @@ fn preset_round_trip() -> Result<()> {
     let mut p = Profile::capture(&read_all(&mut m)?)?;
     p.mode = one(PRO, 4);
     p.settings.insert("Brightness".into(), 45);
+    p.settings.insert("SaturationR".into(), 25);
     execute(
         &mut m,
         &Job::Restore(serde_json::to_value(&p)?, "Art".into()),
     )?;
     assert_eq!(m.values["Brightness"], 45);
+    assert_eq!(m.values["SaturationR"], 50);
     assert_eq!(m.writes[0], b"5b00300004\r");
     execute(&mut m, &Job::Mode(GAME.into(), 0))?;
     assert_eq!(m.values["Brightness"], 31);
@@ -465,7 +524,7 @@ fn read_device() -> Result<()> {
         if k == PRO && s.active == Some(GAME) && *n == 0 {
             continue;
         }
-        if DATA.limits.contains_key(k) {
+        if DATA.limits.contains_key(k) && s.color_restriction(k).is_none() {
             assert!(valid(k, *n), "{k} outside range {n}");
         }
     }
@@ -586,6 +645,15 @@ fn render_pages() -> Result<()> {
                 }
             }
         }
+        s.page = 0;
+        s.snap.hdr = Some(true);
+        s.snap.active = None;
+        surf.u.reset();
+        surf.paint(&s)?;
+        assert!(surf.u.spots.iter().any(|spot| matches!(&spot.action,
+            Act::Menu(items, _) if items.len() == 10 && items.iter().all(|(_, a)| matches!(a, Act::Mode(..)))
+        )));
+        s.snap = read_all(&mut Mock::new())?;
         for fallback in [false, true] {
             if fallback {
                 surf.c = None;
@@ -703,23 +771,30 @@ fn foreground_and_hdr_gate() -> Result<()> {
     s.snap.hdr = Some(false);
     let id = uuid::Uuid::new_v4().to_string();
     s.library.data.presets.push(state::Preset{id:id.clone(),name:"Cinema".into(),profile:json!({"format":"mpg271qrx-v1","mode":{"GamingMode":1},"signal":1,"settings":{"Sharpness":2}})});
-    s.library.data.preset_links.insert("Movie.exe".into(), id);
-    assert!(s.link_for("MOVIE.EXE".into())?);
+    s.library.data.preset_links.insert("Mövie.exe".into(), id);
+    assert!(s.link_for("MÖVIE.EXE".into())?);
     assert!(matches!(rx.try_recv(), Ok(Job::Refresh)));
     assert!(s.activity.contains("Waiting for HDR"));
     s.pending.pop_front();
     s.snap.hdr = Some(true);
-    assert!(s.link_for("Movie.exe".into())?);
+    assert!(s.link_for("Mövie.exe".into())?);
     let job = rx.try_recv()?;
     assert!(matches!(job, Job::Restore(..)));
     s.pending.pop_front();
     s.finish(job, Ok(Event::State(s.snap.clone())))?;
     assert!(s.activity.contains("Applied Cinema"));
-    assert!(!s.link_for("Movie.exe".into())?);
+    assert!(!s.link_for("Mövie.exe".into())?);
     assert!(!s.link_for("Other.exe".into())?);
     assert!(rx.try_recv().is_err());
-    assert!(s.link_for("Movie.exe".into())?);
-    assert!(matches!(rx.try_recv(), Ok(Job::Restore(..))));
+    assert!(s.link_for("Mövie.exe".into())?);
+    let job = rx.try_recv()?;
+    assert!(matches!(job, Job::Restore(..)));
+    s.pending.pop_front();
+    assert!(s.finish(job, Err(anyhow::anyhow!("USB timeout"))).is_err());
+    assert!(matches!(rx.try_recv(), Ok(Job::Refresh)));
+    s.pending.pop_front();
+    assert!(!s.link_for("Mövie.exe".into())?);
+    assert!(rx.try_recv().is_err());
     Ok(())
 }
 

@@ -83,7 +83,7 @@ pub fn execute(t: &mut dyn Transport, job: &Job) -> Result<Event> {
         Job::Lighting(l) => Ok(Event::Lighting(l.apply(t)?)),
         Job::GKey(_) => {
             let r = t.query("00110")?;
-            Ok(Event::Key(r == b"001"))
+            Ok(Event::Key(matches!(r.as_slice(), [_, _, b'1'])))
         }
         Job::Timer(n, times) => {
             start_timer(t, *n, *times)?;
@@ -103,7 +103,11 @@ pub fn execute(t: &mut dyn Transport, job: &Job) -> Result<Event> {
                 ensure_available(&read_context(t, k)?, k)?;
             }
             for (k, &n) in v {
-                write(t, k, n)?;
+                if let Some(snapshot) = write(t, k, n)?
+                    && v.len() == 1
+                {
+                    return Ok(Event::State(snapshot));
+                }
             }
             if v.keys().any(|k| changes_signal_or_dependencies(k)) {
                 Ok(Event::State(read_all(t)?))

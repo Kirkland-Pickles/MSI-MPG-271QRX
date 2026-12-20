@@ -204,7 +204,6 @@ pub struct Link {
     pub path: String,
     pub done: bool,
     pub pending: bool,
-    pub failed: u32,
     pub retry: Option<Instant>,
     pub signal: Option<bool>,
 }
@@ -655,7 +654,7 @@ impl State {
     }
     pub fn link_for(&mut self, path: String) -> Result<bool> {
         let mut clear_wait = false;
-        if !path.eq_ignore_ascii_case(&self.link.path) {
+        if !same_path(&path, &self.link.path) {
             clear_wait = self.reset_link();
             self.link.path = path;
         }
@@ -671,7 +670,7 @@ impl State {
             .data
             .preset_links
             .iter()
-            .find(|(p, _)| p.eq_ignore_ascii_case(&self.link.path))
+            .find(|(p, _)| same_path(p, &self.link.path))
         else {
             return Ok(clear_wait);
         };
@@ -680,14 +679,11 @@ impl State {
             return Ok(false);
         };
         let now = Instant::now();
-        if self.link.retry.is_some_and(|t| now < t)
-            && (self.link.signal.is_none() || self.link.signal != self.snap.hdr)
+        if self.link.signal.is_some()
+            && self.link.signal != self.snap.hdr
+            && self.link.retry.is_some_and(|t| now < t)
         {
             return Ok(false);
-        }
-        if self.link.signal.is_none() && self.link.failed > 0 && self.link.retry.take().is_some() {
-            self.refresh();
-            return Ok(true);
         }
         if !self.compatible(&p.profile) {
             self.link.signal = expected(&p.profile);
@@ -737,11 +733,7 @@ impl State {
                 file_name(&self.link.path)
             );
             self.link.pending = false;
-            self.link.done = r.is_ok();
-            if !self.link.done {
-                self.link.retry = Some(Instant::now() + Duration::from_secs(2 << self.link.failed));
-                self.link.failed = (self.link.failed + 1).min(4)
-            }
+            self.link.done = true;
         }
         let e = match r {
             Ok(e) => e,

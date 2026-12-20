@@ -49,7 +49,34 @@ pub struct Snapshot {
     pub firmware: String,
     pub lighting: Option<crate::lighting::Lights>,
 }
+fn advanced_color(key: &str) -> bool {
+    matches!(key, "Gamma" | "Hue" | "Saturation") || channel(key).is_some()
+}
 impl Snapshot {
+    pub fn color_restriction(&self, key: &str) -> Option<&'static str> {
+        if !advanced_color(key) {
+            return None;
+        }
+        if self.hdr != Some(false) {
+            return Some("Switch to SDR in Windows to adjust this setting.");
+        }
+        let Some(mode) = self
+            .active
+            .and_then(|f| self.values.get(f).map(|&n| (f, n)))
+        else {
+            return Some("Refresh the monitor to identify its picture mode.");
+        };
+        if matches!(mode, (PRO, 4..=6)) {
+            return Some("This color-space preset locks its color adjustments.");
+        }
+        if key.starts_with("Saturation")
+            && key != "Saturation"
+            && !matches!(mode, (GAME, 1) | (PRO, 2))
+        {
+            return Some("This picture mode locks individual saturation channels.");
+        }
+        None
+    }
     pub fn field(&self) -> Result<&'static str> {
         self.active
             .context("Picture mode unavailable. Refresh the monitor.")
@@ -59,6 +86,9 @@ impl Snapshot {
     }
     pub fn reason(&self, k: &str) -> Option<&'static str> {
         let get = |s: &str| self.values.get(s).copied();
+        if let Some(reason) = self.color_restriction(k) {
+            return Some(reason);
+        }
         if !get(k).is_some_and(|n| valid(k, n)) {
             return Some("This firmware did not report a supported value.");
         }
@@ -153,15 +183,13 @@ fn read_value(t: &mut dyn Transport, k: &str) -> Result<i32> {
     number(&t.query(addr)?).with_context(|| format!("Could not read {}.", label(k)))
 }
 pub fn mode(t: &mut dyn Transport) -> Result<(&'static str, i32)> {
-    let v = t.query("00120")?;
-    let f = match v.as_slice() {
-        [48, 48, _] => GAME,
-        [48, 49, _] => PRO,
+    let report = t.query("00120")?;
+    match report.as_slice() {
+        [_, b'0', slot @ b'0'..=b'5'] => Ok((GAME, i32::from(slot - b'0'))),
+        [_, b'1', b'0'] => Ok((GAME, 0)),
+        [_, b'1', slot @ b'1'..=b'7'] => Ok((PRO, i32::from(slot - b'0'))),
         _ => bail!("Unrecognized QRX picture mode."),
-    };
-    let n = i32::from(v[2]) - 48;
-    ensure!(valid(f, n), "Unknown {} slot.", label(f));
-    Ok((f, n))
+    }
 }
 pub fn uart_version(t: &mut dyn Transport) -> Result<i32> {
     let v = t.query("00150")?;
@@ -217,10 +245,16 @@ pub fn read_all(t: &mut dyn Transport) -> Result<Snapshot> {
         matches!(values.get("HDR"), Some(0 | 1)) && values.contains_key("InputSource"),
         "No signal information. Refresh the monitor."
     );
-    let active = mode(t).ok().map(|(f, n)| {
-        values.insert(f.into(), n);
-        f
-    });
+    let active = mode(t)
+        .or_else(|_| {
+            t.wait(100);
+            mode(t)
+        })
+        .ok()
+        .map(|(f, n)| {
+            values.insert(f.into(), n);
+            f
+        });
     Ok(Snapshot {
         hdr: Some(values["HDR"] == 1),
         values,
@@ -232,27 +266,30 @@ pub fn read_all(t: &mut dyn Transport) -> Result<Snapshot> {
             .ok(),
     })
 }
-pub fn changes_signal_or_dependencies(k: &str) -> bool {
+fn changes_display_mode(k: &str) -> bool {
     matches!(
         k,
-        "InputSource"
-            | "DSC"
-            | "ScreenSize"
-            | "PIPPBPOff"
-            | "AdaptiveSync"
-            | "OptixScope"
-            | "DisplayHDR"
-            | "HDMICEC"
-            | "AI_Vision"
-            | "EyeCare"
-            | "ColorTemperature"
-            | "KVM"
-            | "Hue"
-            | "Saturation"
-            | "PBPSource1"
-            | "PBPSource2"
-            | "PIPSource"
-    ) || k.ends_with("KVMSetting")
+        "DisplayHDR" | "ScreenSize" | "OptixScope" | "AdaptiveSync" | "DSC"
+    )
+}
+pub fn changes_signal_or_dependencies(k: &str) -> bool {
+    changes_display_mode(k)
+        || matches!(
+            k,
+            "InputSource"
+                | "PIPPBPOff"
+                | "HDMICEC"
+                | "AI_Vision"
+                | "EyeCare"
+                | "ColorTemperature"
+                | "KVM"
+                | "Hue"
+                | "Saturation"
+                | "PBPSource1"
+                | "PBPSource2"
+                | "PIPSource"
+        )
+        || k.ends_with("KVMSetting")
 }
 pub fn read_context(t: &mut dyn Transport, k: &str) -> Result<Snapshot> {
     t.check()?;
@@ -284,8 +321,16 @@ pub fn read_context(t: &mut dyn Transport, k: &str) -> Result<Snapshot> {
     for &n in extra {
         values.insert(n.into(), read_value(t, n)?);
     }
+    let active = if advanced_color(k) && hdr == 0 {
+        let (family, slot) = mode(t)?;
+        values.insert(family.into(), slot);
+        Some(family)
+    } else {
+        None
+    };
     Ok(Snapshot {
         values,
+        active,
         hdr: Some(hdr == 1),
         ..Default::default()
     })
@@ -295,11 +340,12 @@ fn packet(k: &str, n: i32) -> Result<Vec<u8>> {
     let addr = DATA.queries.get(k).context("Unknown setting.")?;
     Ok(format!("5b{addr}{n:03}\r").into_bytes())
 }
-pub fn write(t: &mut dyn Transport, k: &str, n: i32) -> Result<()> {
+pub fn write(t: &mut dyn Transport, k: &str, n: i32) -> Result<Option<Snapshot>> {
     ensure!(valid(k, n), "Invalid setting {}.", label(k));
     let bytes = if let Some((addr, keys)) = channel(k) {
         let mut rgb = triplet(t, addr, keys)?;
         rgb.insert(k.into(), n);
+        validate(&rgb)?;
         let mut data = format!("5b{addr}").into_bytes();
         data.extend(keys.map(|key| 48 + rgb[key] as u8));
         data.push(13);
@@ -309,34 +355,51 @@ pub fn write(t: &mut dyn Transport, k: &str, n: i32) -> Result<()> {
     };
     t.check()?;
     t.output(&bytes)?;
-    if k == "DisplayHDR" {
-        for delay in [150, 250, 400, 600, 850, 1000] {
-            t.wait(delay);
-            wait_for_display(t)?;
-            if read_value(t, k).ok() == Some(n) && read_value(t, "HDR").ok() == Some(1) {
-                return Ok(());
-            }
-        }
-        bail!(
-            "Couldn’t confirm {}. Check the HDR mode in the monitor menu.",
-            crate::catalog::value(k, n)
-        );
+    if changes_display_mode(k) {
+        return confirm_display(t, k, n).map(Some);
     }
     let is_mode = matches!(k, GAME | PRO);
     for delay in [if is_mode { 140 } else { 35 }, 100, 220] {
         t.wait(delay);
-        if if is_mode {
+        let confirmed = if is_mode {
             mode(t).ok() == Some((k, n))
         } else {
             read_value(t, k).ok() == Some(n)
-        } {
-            return Ok(());
+        };
+        if confirmed {
+            return Ok(None);
         }
     }
     bail!(
         "{} was not confirmed by the monitor. Check the input and picture mode.",
         label(k)
     )
+}
+fn confirm_display(t: &mut dyn Transport, key: &str, target: i32) -> Result<Snapshot> {
+    let read = |t: &mut dyn Transport| -> Result<Snapshot> {
+        let snapshot = read_all(t)?;
+        ensure!(
+            snapshot.values.get(key) == Some(&target)
+                && (key != "DisplayHDR" || snapshot.hdr == Some(true)),
+            "The monitor hasn’t reported {} ({}).",
+            label(key),
+            crate::catalog::value(key, target)
+        );
+        Ok(snapshot)
+    };
+    t.wait(150);
+    let mut result = read(t);
+    for delay in [250, 600, 1000, 1800, 2500] {
+        match &result {
+            Ok(_) => break,
+            Err(e) if e.downcast_ref::<DisplayIssue>() == Some(&DisplayIssue::Ambiguous) => break,
+            Err(_) => {
+                t.wait(delay);
+                result = t.reconnect().and_then(|()| read(t));
+            }
+        }
+    }
+    result
 }
 pub fn action(t: &mut dyn Transport, key: &str) -> Result<Snapshot> {
     t.check()?;
@@ -375,7 +438,7 @@ pub fn channel(k: &str) -> Option<(&'static str, [&'static str; 3])> {
 fn triplet(t: &mut dyn Transport, addr: &str, keys: [&str; 3]) -> Result<Values> {
     let bytes = t.query(addr)?;
     ensure!(
-        bytes.len() == 3 && bytes.iter().all(|b| (48..=148).contains(b)),
+        bytes.len() == 3 && bytes.iter().all(|&b| b >= 48),
         "Unexpected color report."
     );
     Ok(keys

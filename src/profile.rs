@@ -9,13 +9,13 @@ use std::{
 };
 #[cfg(test)]
 pub fn root() -> PathBuf {
-    static DIR: std::sync::LazyLock<PathBuf> = std::sync::LazyLock::new(|| {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    thread_local! {
+        static DIR: PathBuf = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("target")
             .join("fixtures")
-            .join(uuid::Uuid::new_v4().to_string())
-    });
-    DIR.clone()
+            .join(uuid::Uuid::new_v4().to_string());
+    }
+    DIR.with(Clone::clone)
 }
 #[cfg(not(test))]
 pub fn root() -> PathBuf {
@@ -104,17 +104,22 @@ impl Profile {
             "The picture mode is unavailable for this signal."
         );
         validate(&self.settings)?;
-        let s = Snapshot {
+        let mut s = Snapshot {
             hdr: Some(self.signal == 1),
+            active: Some(if f == GAME { GAME } else { PRO }),
             values: self.settings.clone(),
             ..Default::default()
         };
+        s.values.extend(self.mode.clone());
         for k in self.settings.keys() {
             ensure!(
                 ORDER.contains(&k.as_str()),
                 "Unsupported profile setting {}.",
                 label(k)
             );
+            if s.color_restriction(k).is_some() {
+                continue;
+            }
             if k != "DisplayHDR" {
                 ensure_available(&s, k)?;
             } else {
@@ -128,6 +133,9 @@ impl Profile {
         let n = *s.values.get(f).context("Missing picture mode.")?;
         let mut settings = Values::new();
         for &k in ORDER {
+            if s.color_restriction(k).is_some() {
+                continue;
+            }
             if !s.values.contains_key(k)
                 && (channel(k).is_some() || matches!(k, "Hue" | "Saturation" | "Gamma"))
             {
@@ -230,47 +238,63 @@ pub fn switch(
         ensure!(p.parts()? == (k, n), "Picture mode mismatch.")
     }
     let mut s = read_all(t)?;
+    if s.active.is_none() {
+        t.reconnect()?;
+        s = read_all(t)?;
+    }
     ensure!(
         picture_modes(s.hdr).any(|v| v == (k, n)),
         "Switch to SDR to use this picture mode."
     );
-    let old = Profile::capture(&s)?;
-    let changed = old.parts()? != (k, n);
+    let signal = i32::from(s.hdr.context("Missing signal.")?);
+    let changed = s.active != Some(k) || s.values.get(k) != Some(&n);
     let target = match profile {
         Some(p) => {
             ensure!(
-                p.signal == old.signal,
+                p.signal == signal,
                 "Switch to the preset’s HDR or SDR signal first."
             );
             Some(p.clone())
         }
-        None if changed => cached(k, n, old.signal)?,
+        None if changed => cached(k, n, signal)?,
         None => None,
     };
     if changed {
-        save(&old.path()?, &old)?;
+        if let Some(family) = s.active
+            && picture_modes(s.hdr).any(|slot| slot == (family, s.values[family]))
+        {
+            let old = Profile::capture(&s)?;
+            save(&old.path()?, &old)?;
+        }
         write(t, k, n)?;
         s = read_all(t)?;
     }
-    if let Some(p) = target {
-        ensure!(
-            s.field()? == k && s.values.get(k) == Some(&n) && s.hdr == Some(p.signal == 1),
-            "The active picture mode changed."
-        );
+    if let Some(mut p) = target {
+        let check_mode = |s: &Snapshot| -> Result<()> {
+            ensure!(
+                s.field()? == k && s.values.get(k) == Some(&n) && s.hdr == Some(p.signal == 1),
+                "The picture mode or signal changed during restore."
+            );
+            Ok(())
+        };
+        check_mode(&s)?;
+        p.settings
+            .retain(|key, _| s.color_restriction(key).is_none());
         for &key in ORDER {
             if let Some(&v) = p.settings.get(key)
                 && s.values.get(key) != Some(&v)
             {
                 ensure_available(&s, key)?;
-                write(t, key, v)?;
-                s.values.insert(key.into(), v);
+                if let Some(snapshot) = write(t, key, v)? {
+                    check_mode(&snapshot)?;
+                    s = snapshot;
+                } else {
+                    s.values.insert(key.into(), v);
+                }
             }
         }
         s = read_all(t)?;
-        ensure!(
-            s.field()? == k && s.values.get(k) == Some(&n) && s.hdr == Some(p.signal == 1),
-            "The display signal changed during restore."
-        );
+        check_mode(&s)?;
         for (key, v) in p.settings {
             ensure!(
                 s.values.get(&key) == Some(&v),

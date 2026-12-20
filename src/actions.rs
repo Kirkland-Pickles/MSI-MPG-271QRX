@@ -220,7 +220,7 @@ impl Ui {
                             .collect();
                         s.running
                             .sort_by_key(|p| (file_name(p).to_lowercase(), p.to_lowercase()));
-                        s.running.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+                        s.running.dedup_by(|a, b| same_path(a, b));
                         let list = options(
                             "link",
                             std::iter::once("Browse for an EXE…".to_owned())
@@ -381,10 +381,7 @@ impl Ui {
                 let mut lib = s.library.data.clone();
                 let id = s.link_id.clone();
                 let p = lib.get(&id)?;
-                if let Some((_, prev)) = lib
-                    .preset_links
-                    .iter()
-                    .find(|(k, _)| k.eq_ignore_ascii_case(&path))
+                if let Some((_, prev)) = lib.preset_links.iter().find(|(k, _)| same_path(k, &path))
                     && *prev != id
                     && !confirm(
                         s.hwnd,
@@ -399,8 +396,7 @@ impl Ui {
                 {
                     return Ok(());
                 }
-                lib.preset_links
-                    .retain(|k, _| !k.eq_ignore_ascii_case(&path));
+                lib.preset_links.retain(|k, _| !same_path(k, &path));
                 lib.preset_links.insert(path.clone(), id.clone());
                 s.update_lib(lib)?;
                 s.manage = id;

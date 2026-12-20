@@ -172,6 +172,13 @@ pub fn serial_from_edid(bytes: &[u8]) -> Result<String> {
 }
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const NAME: &str = "Open Gaming Control";
+pub fn same_path(a: &str, b: &str) -> bool {
+    if a.is_ascii() && b.is_ascii() {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a.to_lowercase() == b.to_lowercase()
+    }
+}
 fn startup_cmd() -> Result<String> {
     Ok(format!(
         "\"{}\" --startup",
@@ -188,7 +195,7 @@ pub fn startup() -> (bool, bool) {
         .ok();
     let found = run
         .get_value::<String, _>(NAME)
-        .is_ok_and(|v| v.eq_ignore_ascii_case(&cmd));
+        .is_ok_and(|v| same_path(&v, &cmd));
     let disabled = found
         && states
             .and_then(|k| k.get_raw_value(NAME).ok())
@@ -206,7 +213,7 @@ pub fn set_startup(on: bool) -> Result<()> {
         key.set_value(NAME, &cmd)?
     } else if key
         .get_value::<String, _>(NAME)
-        .is_ok_and(|v| startup_cmd().is_ok_and(|cmd| cmd.eq_ignore_ascii_case(&v)))
+        .is_ok_and(|v| startup_cmd().is_ok_and(|cmd| same_path(&cmd, &v)))
     {
         key.delete_value(NAME)?;
     }
@@ -493,7 +500,7 @@ pub fn resolve(saved: &Saved, open: &[Window]) -> Vec<Window> {
             open.iter()
                 .find(|w| {
                     app.as_ref()
-                        .is_some_and(|p| !p.is_empty() && p.eq_ignore_ascii_case(&w.path))
+                        .is_some_and(|p| !p.is_empty() && same_path(p, &w.path))
                         && !result.iter().any(|v| v.id == w.id)
                 })
                 .cloned()

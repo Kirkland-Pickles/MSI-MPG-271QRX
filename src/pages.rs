@@ -43,7 +43,7 @@ impl View<'_> {
                     .map(|v| format!("{} · ", value("InputSource", v)))
                     .unwrap_or_default();
                 let r = self.row("Preset", &format!("{source}{signal}{hz}"), 215.);
-                self.combo(r, 215., items, index, !s.busy() && s.snap.field().is_ok());
+                self.combo(r, 215., items, index, !s.busy());
                 if tab == "Picture" {
                     self.anchor("Windows HDR");
                     if let Some(enabled) = s.windows_hdr {
@@ -303,7 +303,7 @@ impl View<'_> {
                 } else {
                     value(k, n)
                 };
-                self.slider(end, Slider(k.into(), lo, hi, n), &v, on)
+                self.slider(end, Slider(k.into(), lo, hi, n.clamp(lo, hi)), &v, on)
             } else if toggle(k) {
                 self.toggle(r, k, n != 0, Set(k.into(), 1 - n), on)
             } else {
