@@ -314,6 +314,7 @@ impl State {
         if bind.kind == "Toggle refresh rate indicator" {
             bind.kind = "Info on screen".into()
         }
+        let positions = serde_json::from_value(p["OverlayPositions"].clone()).unwrap_or_default();
         let now = Instant::now();
         let mut s = Self {
             hwnd,
@@ -341,7 +342,7 @@ impl State {
             page,
             groups,
             tabs: vec![0; DATA.pages.len()],
-            positions: Default::default(),
+            positions,
             moving: None,
             timer: false,
             reported: false,
@@ -450,6 +451,7 @@ impl State {
                 .collect::<Vec<_>>()
         );
         p["Layout"] = json!(LAYOUTS[self.workspace.shape].name);
+        p["OverlayPositions"] = json!(self.positions);
         if p != self.prefs.data {
             self.prefs.set(p)?
         }
@@ -478,7 +480,6 @@ impl State {
         self.drafts.clear();
         self.flush_at = None;
         self.pressed = false;
-        self.positions.clear();
         self.snap = Snapshot::default();
         self.windows_hdr = None;
         self.moving = None;
@@ -549,30 +550,36 @@ impl State {
             })
             .or(self.snap.lighting)
     }
+    fn last_position(&self, overlay: Overlay) -> Option<[i32; 2]> {
+        self.pending
+            .iter()
+            .rev()
+            .find_map(|j| match j {
+                Job::Position(o, x, y) if *o == overlay => Some([*x, *y]),
+                _ => None,
+            })
+            .or_else(|| self.positions.get(&overlay).copied())
+    }
     pub fn coordinates(&self, overlay: Overlay) -> ([i32; 2], [i32; 2]) {
-        let (w, h) = overlay.bounds(self.current("PIPSize").unwrap_or(0));
+        let size = match overlay {
+            Overlay::Inset => self.current("PIPSize").unwrap_or(0),
+            _ => 0,
+        };
+        let (w, h) = overlay.bounds(size);
         let [x, y] = self
             .moving
             .filter(|(o, _)| *o == overlay)
             .map(|(_, xy)| xy)
-            .or_else(|| {
-                self.pending.iter().rev().find_map(|j| match j {
-                    Job::Position(o, x, y) if *o == overlay => Some([*x, *y]),
-                    _ => None,
-                })
-            })
-            .or_else(|| self.positions.get(&overlay).copied())
+            .or_else(|| self.last_position(overlay))
             .unwrap_or([w / 2, h / 2]);
         ([x.clamp(0, w), y.clamp(0, h)], [w, h])
     }
     pub fn finish_move(&mut self) -> Result<()> {
-        if let Some((o, _)) = self.moving {
-            let (xy, _) = self.coordinates(o);
-            self.moving = None;
-            if self.coordinates(o).0 != xy {
-                self.error.clear();
-                self.submit(Job::Position(o, xy[0], xy[1]))?;
-            }
+        if let Some((o, xy)) = self.moving.take()
+            && self.last_position(o) != Some(xy)
+        {
+            self.error.clear();
+            self.submit(Job::Position(o, xy[0], xy[1]))?;
         }
         Ok(())
     }

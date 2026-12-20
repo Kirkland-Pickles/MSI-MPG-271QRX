@@ -83,8 +83,7 @@ impl Ui {
         self.stop_scrolling();
         s.recording = None;
         self.pressed = None;
-        let item = self.hit();
-        if let Some(b) = item {
+        if let Some(mut b) = self.hit() {
             if let Act::Input(k) = &b.action {
                 let active = self.focus.as_ref() == Some(k);
                 if !active {
@@ -98,14 +97,15 @@ impl Ui {
                 }
                 return Ok(());
             }
-            if matches!(
-                b.action,
-                Act::Slider(..) | Act::Coordinate(..) | Act::Scroll(_)
-            ) {
+            if matches!(b.action, Act::Slider(..) | Act::Place(..) | Act::Scroll(_)) {
                 self.focus = None;
+                if let Act::Place(_, placement) = &mut b.action {
+                    placement.grab(self.pointer);
+                    self.keyboard = Some(b.action.clone());
+                }
                 self.thumb_offset = self.pointer.1 - b.rect.1;
-                self.drag = Some(b.clone());
-                self.slide(s, &b, self.pointer.0, self.pointer.1)?
+                self.drag = Some(b);
+                self.slide(s)?
             } else {
                 self.pressed = Some(b.action)
             }
@@ -119,11 +119,13 @@ impl Ui {
         if self.selecting.is_some() {
             self.extend_selection(c);
             self.selecting = None;
-        } else if let Some(b) = self.drag.take() {
-            self.slide(s, &b, self.pointer.0, self.pointer.1)?;
-            match b.action {
-                Act::Coordinate(..) => s.finish_move()?,
-                Act::Slider(..) => s.flush(),
+        } else if self.drag.is_some() {
+            let result = self.slide(s);
+            let action = self.drag.take().map(|b| b.action);
+            result?;
+            match action {
+                Some(Act::Place(..)) => s.finish_move()?,
+                Some(Act::Slider(..)) => s.flush(),
                 _ => {}
             }
         } else if let Some(b) = self.hit()
@@ -225,6 +227,9 @@ impl Ui {
         if let Some(i) = s.recording {
             return capture(s, i, k);
         }
+        if k != VK_ESCAPE && self.drag.as_ref().is_some_and(Spot::is_placement) {
+            return Ok(());
+        }
         if let Some(p) = &mut self.popup {
             match k {
                 VK_ESCAPE => self.dismiss_popup(),
@@ -256,7 +261,11 @@ impl Ui {
             return Ok(());
         }
         if k == VK_ESCAPE {
-            s.moving = None;
+            if s.moving.take().is_some() {
+                self.drag = None;
+                self.keyboard = None;
+                return Ok(());
+            }
             self.focus = None;
             self.tip = None;
             s.serial = None;
@@ -402,19 +411,31 @@ impl Ui {
             }
             return Ok(());
         }
-        if let Some(b) = self.keyboard_index().map(|i| self.spots[i].clone()) {
+        if let Some(i) = self.keyboard_index() {
+            let b = &self.spots[i];
             if matches!(k, VK_RETURN | VK_SPACE) {
-                return self.act(s, b.action, b.rect);
+                return self.act(s, b.action.clone(), b.rect);
             }
-            if matches!(b.action, Act::Slider(..) | Act::Coordinate(..))
-                && matches!(k, VK_RIGHT | VK_LEFT | VK_UP | VK_DOWN)
-            {
-                let step = if matches!(k, VK_LEFT | VK_DOWN) {
-                    -1
-                } else {
-                    1
-                };
-                return b.action.adjust(s, |_, _, n| n + step);
+            if matches!(k, VK_RIGHT | VK_LEFT | VK_UP | VK_DOWN) {
+                match &b.action {
+                    Act::Place(o, _) => {
+                        let (mut xy, limits) = s.coordinates(*o);
+                        let axis = usize::from(matches!(k, VK_UP | VK_DOWN));
+                        let step = if matches!(k, VK_LEFT | VK_UP) { -1 } else { 1 };
+                        xy[axis] = (xy[axis] + step).clamp(0, limits[axis]);
+                        s.moving = Some((*o, xy));
+                        return Ok(());
+                    }
+                    Act::Slider(key, lo, hi, n) => {
+                        let step = if matches!(k, VK_LEFT | VK_DOWN) {
+                            -1
+                        } else {
+                            1
+                        };
+                        return s.stage(key, (n + step).clamp(*lo, *hi));
+                    }
+                    _ => {}
+                }
             }
         }
         self.scroll_motion = None;
@@ -437,9 +458,6 @@ impl Ui {
             self.hover_due = true;
             self.pointer = (x, y)
         }
-        if let Some(d) = self.drag.clone() {
-            self.slide(s, &d, x, y)?
-        }
-        Ok(())
+        self.slide(s)
     }
 }

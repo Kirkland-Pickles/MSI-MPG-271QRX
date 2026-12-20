@@ -136,7 +136,6 @@ impl View<'_> {
                     }
                     "Smart Crosshair" if s.current("Crosshair").is_some_and(|v| v > 0) => self.position(Overlay::Aim),
                     "Refresh rate counter" if s.current("FPSCounterLoc") == Some(4) && s.current("FPSCounter") == Some(1) => self.position(Overlay::Counter),
-                    "Picture in picture" if s.current("PIPLoc") == Some(4) && s.current("PIPPBPOff") == Some(1) => self.position(Overlay::Inset),
                     "Panel protection" => self.monitor_action(
                         "Panel Protect",
                         "Runs the OLED maintenance cycle. The display is unavailable for several minutes.",
@@ -296,14 +295,9 @@ impl View<'_> {
             }
         }
         let end = R(r.right() - width, r.1, width, r.3);
-        if let Some(&[lo, hi]) = range {
+        if let Some(&limits) = range {
             if is_slider {
-                let v = if self.quick {
-                    String::new()
-                } else {
-                    value(k, n)
-                };
-                self.slider(end, Slider(k.into(), lo, hi, n.clamp(lo, hi)), &v, on)
+                self.slider(end, k, limits, n, on)
             } else if toggle(k) {
                 self.toggle(r, k, n != 0, Set(k.into(), 1 - n), on)
             } else {
@@ -317,22 +311,88 @@ impl View<'_> {
             self.c.text(end, &value(k, n), 13, 0, 2, t.muted)
         }
     }
-    fn position(&mut self, o: Overlay) {
-        let (values, limits) = self.s.coordinates(o);
-        let enabled = !self.s.busy();
-        let width = 239f32.min((self.w - 34.) * 0.56);
-        for (axis, name) in ["Horizontal position", "Vertical position"]
-            .iter()
-            .enumerate()
-        {
-            let r = self.row(name, "", width);
-            self.slider(
-                R(r.right() - width, r.1, width, r.3),
-                Coordinate(o, axis, limits[axis], values[axis]),
-                &values[axis].to_string(),
-                enabled,
+    fn screen_preview(&mut self, label: Option<&str>) -> R {
+        let w = if label.is_some() {
+            ((self.w - 34.) * 0.55).min(344.)
+        } else {
+            (self.w - 34.).min(431.)
+        };
+        let height = w * 888. / 1532.;
+        let r = self.space(height + 28.);
+        let x = if let Some(title) = label {
+            self.labels(
+                r,
+                title,
+                "Drag to place. Use the arrow keys to fine-tune.",
+                w,
             );
+            r.right() - w
+        } else {
+            r.0 + (r.2 - w) / 2.
+        };
+        self.c.clip(R(x, r.1 + 14., w, height));
+        let screen = self.c.monitor(x, r.1 + 14., w);
+        self.c.pop();
+        self.c.block(screen.inset(-0.75, -0.75), 0., self.t.bg);
+        screen
+    }
+    fn position(&mut self, o: Overlay) {
+        let (title, label) = match o {
+            Overlay::Counter => {
+                let hz = self.s.current("RefreshRateHz").filter(|&v| v > 0);
+                (
+                    "Move counter",
+                    Some(hz.map_or_else(|| "Hz".into(), |v| v.to_string())),
+                )
+            }
+            Overlay::Timer => {
+                let slot = self.s.current("GameTimer").unwrap_or(1).clamp(1, 4);
+                let seconds = self.s.countdowns()[slot as usize - 1];
+                (
+                    "Move timer",
+                    Some(format!("{:02}:{:02}", seconds / 60, seconds % 60)),
+                )
+            }
+            Overlay::Aim => ("Move crosshair", None),
+            Overlay::Inset => return,
+        };
+        let screen = self.screen_preview(Some(title));
+        let t = self.t;
+        let grid = t.layer(0x19ffffff, 0x18000000, t.rail);
+        for f in [1. / 3., 2. / 3.] {
+            self.c
+                .block(R(screen.0 + screen.2 * f, screen.1, 1., screen.3), 0., grid);
+            self.c
+                .block(R(screen.0, screen.1 + screen.3 * f, screen.2, 1.), 0., grid);
         }
+        self.c.outline(screen, 1., t.line);
+        let color = if self.s.busy() { t.rail } else { t.accent };
+        if let Some(label) = label {
+            let size = (self.c.width(&label, 12, 1) + 12., 22.);
+            let marker = self.placement(o, screen, size);
+            self.c.block(marker, 4., color);
+            self.c.text(marker, &label, 12, 1, 1, t.on);
+        } else {
+            let marker = self.placement(o, screen, (24., 24.));
+            self.c.outline(marker.inset(4., 4.), 8., color);
+            self.c.block(marker.inset(11., 0.), 1., color);
+            self.c.block(marker.inset(0., 11.), 1., color);
+        }
+    }
+    fn placement(&mut self, o: Overlay, screen: R, size: (f32, f32)) -> R {
+        let t = self.t;
+        let placement = Placement::new(screen, size, self.s.coordinates(o));
+        let r = placement.marker;
+        if !self.s.busy() && self.hit(screen, Place(o, placement)) {
+            self.c.outline(screen, 2., t.accent);
+        }
+        if self.s.moving.is_some_and(|(id, _)| id == o) {
+            self.c
+                .tint(R(r.0 + r.2 / 2., screen.1, 1., screen.3), t.accent, 0.45);
+            self.c
+                .tint(R(screen.0, r.1 + r.3 / 2., screen.2, 1.), t.accent, 0.45);
+        }
+        r
     }
     fn countdowns(&mut self) {
         for (i, n) in self.s.countdowns().into_iter().enumerate() {
@@ -359,19 +419,17 @@ impl View<'_> {
         self.card("Screen layout");
         let s = self.s;
         let t = self.t;
-        let w = (self.w - 32.).min(431.);
-        let r = self.space(w * 0.786 + 16.);
-        let b = self.c.monitor(r.0 + (r.2 - w) * 0.5, r.1 + 5., w);
-        self.c.block(b.inset(-0.75, -0.75), 0., t.bg);
+        let b = self.screen_preview(None);
         let mode = |k: &str| s.current(k).unwrap_or(0);
+        let c = self.c;
         let draw = |r: R, text: &str, active: bool| {
-            self.c.frame(
+            c.frame(
                 r.inset(1., 1.),
                 4.,
                 if active { t.fill } else { t.input },
                 if active { t.accent } else { t.rail },
             );
-            self.c.text(r, text, 13, 1, 1, t.fg)
+            c.text(r, text, 13, 1, 1, t.fg)
         };
         let primary = value("InputSource", mode("InputSource"));
         if mode("PIPPBPOff") == 2 {
@@ -390,34 +448,31 @@ impl View<'_> {
                     true,
                 )
             }
-        } else {
-            draw(b, &primary, false);
-            if mode("PIPPBPOff") == 1 {
-                let i = mode("PIPLoc");
-                let w = b.2 * (0.25 + 0.10 * mode("PIPSize").clamp(0, 2) as f32);
-                let h = w * 9. / 16.;
-                let pad = if i == 4 { 0. } else { b.2 * 9. / 400. };
-                let (x, y) = if i == 4 {
-                    let ([x, y], [mx, my]) = s.coordinates(Overlay::Inset);
-                    (x as f32 / mx as f32, y as f32 / my as f32)
-                } else {
-                    ((i % 2) as f32, (i / 2) as f32)
-                };
-                draw(
-                    R(
-                        b.0 + pad + x.clamp(0., 1.) * (b.2 - w - 2. * pad),
-                        b.1 + pad + y.clamp(0., 1.) * (b.3 - h - 2. * pad),
-                        w,
-                        h,
-                    ),
-                    &if i == 4 {
-                        "Custom position".into()
-                    } else {
-                        value("PIPSource", mode("PIPSource"))
-                    },
-                    true,
+        } else if mode("PIPPBPOff") == 1 {
+            draw(b, "", false);
+            let i = mode("PIPLoc");
+            let w = b.2 * (0.25 + 0.10 * mode("PIPSize").clamp(0, 2) as f32);
+            let h = w * 9. / 16.;
+            let inset = if i == 4 {
+                self.placement(Overlay::Inset, b, (w, h))
+            } else {
+                let pad = b.2 * 9. / 400.;
+                R(
+                    b.0 + pad + (i % 2) as f32 * (b.2 - w - 2. * pad),
+                    b.1 + pad + (i / 2) as f32 * (b.3 - h - 2. * pad),
+                    w,
+                    h,
                 )
-            }
+            };
+            let label_y = if inset.1 + inset.3 / 2. < b.1 + b.3 / 2. {
+                b.bottom() - 30.
+            } else {
+                b.1 + 6.
+            };
+            c.text(R(b.0, label_y, b.2, 24.), &primary, 13, 1, 1, t.muted);
+            draw(inset, &value("PIPSource", mode("PIPSource")), true)
+        } else {
+            draw(b, &primary, false)
         }
         self.end()
     }

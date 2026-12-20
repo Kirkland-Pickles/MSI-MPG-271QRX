@@ -11,7 +11,7 @@ pub enum Act {
     Mode(String, i32),
     Action(&'static str),
     Input(String),
-    Coordinate(Overlay, usize, i32, i32),
+    Place(Overlay, Placement),
     Select(&'static str, usize),
     Menu(Vec<(String, Act)>, usize),
     Preset(&'static str, String),
@@ -30,10 +30,53 @@ pub fn options(name: &'static str, items: impl IntoIterator<Item = impl Into<Str
         .map(|(i, v)| (v.into(), Select(name, i)))
         .collect()
 }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
+    travel: R,
+    limits: [i32; 2],
+    pub marker: R,
+}
+impl Placement {
+    pub fn new(screen: R, (w, h): (f32, f32), coordinates: ([i32; 2], [i32; 2])) -> Self {
+        let ([x, y], [mx, my]) = coordinates;
+        let travel = screen.inset(w / 2., h / 2.);
+        let marker = R(
+            screen.0 + travel.2 * x as f32 / mx as f32,
+            screen.1 + travel.3 * y as f32 / my as f32,
+            w,
+            h,
+        );
+        Self {
+            travel,
+            limits: [mx, my],
+            marker,
+        }
+    }
+    pub fn grab(&mut self, (x, y): (f32, f32)) {
+        let r = self.marker;
+        if r.inside(x, y) {
+            self.travel.0 += x - (r.0 + r.2 / 2.);
+            self.travel.1 += y - (r.1 + r.3 / 2.);
+        }
+    }
+    pub fn position(&self, (x, y): (f32, f32)) -> [i32; 2] {
+        let [mx, my] = self.limits;
+        let r = self.travel;
+        let axis = |d: f32, span: f32, max: i32| {
+            ((d / span.max(1.)).clamp(0., 1.) * max as f32).round() as i32
+        };
+        [axis(x - r.0, r.2, mx), axis(y - r.1, r.3, my)]
+    }
+}
 #[derive(Clone, Debug)]
 pub struct Spot {
     pub rect: R,
     pub action: Act,
+}
+impl Spot {
+    pub fn is_placement(&self) -> bool {
+        matches!(self.action, Place(..))
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Region {
@@ -318,16 +361,15 @@ impl Ui {
             .iter()
             .position(|spot| match (&spot.action, focused) {
                 (Slider(a, ..), Slider(b, ..)) => a == b,
-                (Coordinate(a, i, ..), Coordinate(b, j, ..)) => a == b && i == j,
+                (Place(a, _), Place(b, _)) => a == b,
                 (a, b) => a == b,
             })
     }
+    pub fn hit_at(&self, (x, y): (f32, f32)) -> Option<usize> {
+        self.spots.iter().rposition(|s| s.rect.inside(x, y))
+    }
     pub fn hit(&self) -> Option<Spot> {
-        self.spots
-            .iter()
-            .rev()
-            .find(|s| s.rect.inside(self.pointer.0, self.pointer.1))
-            .cloned()
+        self.hit_at(self.pointer).map(|i| self.spots[i].clone())
     }
     pub fn edit(&mut self, key: &str, text: String) {
         self.caret = text.len();
@@ -415,9 +457,16 @@ pub fn prepare<'a>(s: &'a State, u: &'a mut Ui, c: &'a Canvas, quick: bool) -> V
 impl View<'_> {
     pub fn finish(&mut self) {
         if let Some(i) = self.u.keyboard_index() {
-            let r = self.u.spots[i].rect;
-            self.c
-                .block(R(r.0, r.bottom() - 2., r.2, 2.), 1., self.t.accent)
+            let spot = &self.u.spots[i];
+            let r = spot.rect;
+            if let Place(_, p) = &spot.action {
+                self.c.clip(r);
+                self.c.outline(p.marker.inset(-2., -2.), 6., self.t.fg);
+                self.c.pop();
+            } else {
+                self.c
+                    .block(R(r.0, r.bottom() - 2., r.2, 2.), 1., self.t.accent)
+            }
         } else {
             self.u.keyboard = None;
         }
@@ -593,32 +642,25 @@ impl View<'_> {
             self.color(on),
         )
     }
-    pub fn slider(&mut self, r: R, action: Act, caption: &str, on: bool) {
-        let (min, max, n) = match &action {
-            Slider(_, lo, hi, v) => (*lo, *hi, *v),
-            Coordinate(_, _, hi, v) => (0, *hi, *v),
-            _ => return,
-        };
+    pub fn slider(&mut self, r: R, k: &str, [min, max]: [i32; 2], raw: i32, on: bool) {
         let t = self.t;
-        let w = if caption.is_empty() { 0. } else { 59. };
+        let n = raw.clamp(min, max);
+        let w = if self.quick { 0. } else { 59. };
         let track = R(r.0, r.1 + (r.3 - 32.) * 0.5, r.2 - w, 32.);
-        let h = on && self.hit(track, action.clone());
-        if self.quick
-            && track.inside(self.u.pointer.0, self.u.pointer.1)
-            && let Slider(k, ..) = &action
-        {
+        let h = on && self.hit(track, Slider(k.into(), min, max, n));
+        if self.quick && track.inside(self.u.pointer.0, self.u.pointer.1) {
             self.u.tip = Some((
                 track,
                 if on {
-                    crate::catalog::value(k, n)
+                    value(k, n)
                 } else {
-                    crate::catalog::why(&self.s.snap, k)
+                    why(&self.s.snap, k)
                 },
             ))
         }
         let left = track.0 + 9.;
         let width = (track.2 - 18.).max(1.);
-        let x = left + width * ((n - min) as f32 / ((max - min).max(1) as f32)).clamp(0., 1.);
+        let x = left + width * ((n - min) as f32 / (max - min).max(1) as f32);
         let y = track.1 + 16.;
         let a = if on { t.accent } else { t.rail };
         self.c.block(R(left, y - 2., width, 4.), 2., t.rail);
@@ -627,8 +669,10 @@ impl View<'_> {
             .frame(R(x - 10., y - 10., 20., 20.), 10., t.fill, t.line);
         let d = if h { 7. } else { 5. };
         self.c.block(R(x - d, y - d, d * 2., d * 2.), d, a);
-        self.c
-            .text(R(r.right() - w, r.1, w, r.3), caption, 13, 1, 2, a)
+        if !self.quick {
+            self.c
+                .text(R(r.right() - w, r.1, w, r.3), &value(k, raw), 13, 1, 2, a)
+        }
     }
     pub fn entry(&mut self, r: R, k: &str, hint: &str, default: &str) {
         let t = self.t;

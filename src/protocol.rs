@@ -470,7 +470,9 @@ pub fn start_timer(t: &mut dyn Transport, slot: i32, times: [u16; 4]) -> Result<
     );
     Ok(())
 }
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize,
+)]
 pub enum Overlay {
     Aim,
     Timer,
@@ -481,8 +483,8 @@ impl Overlay {
     pub fn bounds(self, size: i32) -> (i32, i32) {
         match self {
             Self::Aim => (2500, 1368),
-            Self::Timer => (65, 38),
-            Self::Counter => (67, 38),
+            Self::Timer => (202, 77),
+            Self::Counter => (205, 77),
             Self::Inset => match size {
                 0 => (1920, 1080),
                 1 => (1664, 936),
@@ -511,7 +513,7 @@ impl Overlay {
         let (w, h) = self.bounds(size);
         ensure!(
             (0..=w).contains(&x) && (0..=h).contains(&y),
-            "The position no longer fits. Adjust the sliders and try again."
+            "The overlay size changed. Place it again."
         );
         let bytes = format!("{prefix}{x:04}{y:04}00000000000\r");
         t.output(bytes.as_bytes())

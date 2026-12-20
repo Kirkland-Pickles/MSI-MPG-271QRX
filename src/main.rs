@@ -463,7 +463,7 @@ impl App {
             }
             if u.hover_due && u.hover_time.is_some_and(|t| t.elapsed().as_millis() > 500) {
                 u.hover_due = false;
-                redraw |= u.hit().is_some();
+                redraw |= u.hit_at(u.pointer).is_some();
             }
         }
         if s.pending.is_empty() && s.drafts.is_empty() {
@@ -719,6 +719,10 @@ impl App {
                             return Ok(false);
                         }
                         WM_SIZE => {
+                            if u.drag.as_ref().is_some_and(view::Spot::is_placement) {
+                                u.drag = None;
+                                s.moving = None;
+                            }
                             if w as u32 == SIZE_MINIMIZED {
                                 u.invalidate();
                                 s.serial = None;
@@ -736,14 +740,22 @@ impl App {
                                 dwHoverTime: 0,
                             };
                             TrackMouseEvent(&mut tr);
-                            if u.drag.is_none() && u.selecting.is_none() && !tray {
-                                let at = |(px, py)| {
-                                    u.spots.iter().rposition(|spot| spot.rect.inside(px, py))
-                                };
-                                if at(u.pointer) == at((x, y)) {
-                                    u.pointer = (x, y);
-                                    return Ok(false);
-                                }
+                            let hit = if u.drag.is_none() {
+                                u.hit_at((x, y))
+                            } else {
+                                None
+                            };
+                            let target = u.drag.as_ref().or_else(|| hit.map(|i| &u.spots[i]));
+                            if target.is_some_and(view::Spot::is_placement) {
+                                SetCursor(LoadCursorW(null_mut(), IDC_SIZEALL));
+                            }
+                            if u.drag.is_none()
+                                && u.selecting.is_none()
+                                && !tray
+                                && u.hit_at(u.pointer) == hit
+                            {
+                                u.pointer = (x, y);
+                                return Ok(false);
                             }
                             u.motion(s, x, y)?;
                             if let Some(c) = &v.c {

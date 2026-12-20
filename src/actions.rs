@@ -24,20 +24,7 @@ fn exe() -> Option<String> {
         .pick_file()
         .map(|p| p.display().to_string())
 }
-impl Act {
-    pub fn adjust(&self, s: &mut State, value: impl FnOnce(i32, i32, i32) -> i32) -> Result<()> {
-        match self {
-            Slider(k, lo, hi, n) => s.stage(k, value(*lo, *hi, *n).clamp(*lo, *hi))?,
-            Coordinate(o, i, _, _) => {
-                let (mut p, lim) = s.coordinates(*o);
-                p[*i] = value(0, lim[*i], p[*i]).clamp(0, lim[*i]);
-                s.moving = Some((*o, p));
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-}
+
 impl Ui {
     pub fn navigate(&mut self, s: &mut State, i: usize) {
         s.moving = None;
@@ -58,7 +45,9 @@ impl Ui {
             s.startup = startup()
         }
     }
-    pub fn slide(&mut self, s: &mut State, b: &Spot, x: f32, y: f32) -> Result<()> {
+    pub fn slide(&mut self, s: &mut State) -> Result<()> {
+        let Some(b) = &self.drag else { return Ok(()) };
+        let (x, y) = self.pointer;
         let r = b.rect;
         match &b.action {
             Scroll(region) => {
@@ -77,10 +66,12 @@ impl Ui {
                     }
                 }
             }
-            Slider(..) | Coordinate(..) => {
+            Slider(k, lo, hi, _) => {
                 let u = ((x - r.0 - 9.) / (r.2 - 18.).max(1.)).clamp(0., 1.);
-                b.action
-                    .adjust(s, |lo, hi, _| lo + ((hi - lo) as f32 * u).round() as i32)?;
+                s.stage(k, lo + ((hi - lo) as f32 * u).round() as i32)?;
+            }
+            Place(o, placement) => {
+                s.moving = Some((*o, placement.position(self.pointer)));
             }
             _ => {}
         }

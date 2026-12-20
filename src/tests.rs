@@ -582,6 +582,16 @@ fn render_pages() -> Result<()> {
         s.snap = read_all(&mut Mock::new())?;
         s.timer = true;
         s.reported = true;
+        for (key, n) in [
+            ("FPSCounter", 1),
+            ("FPSCounterLoc", 4),
+            ("GameTimerCounterLoc", 4),
+            ("Crosshair", 1),
+            ("PIPPBPOff", 1),
+            ("PIPLoc", 4),
+        ] {
+            s.snap.values.insert(key.into(), n);
+        }
         s.workspace.screens.push(desktop::Display {
             name: "Test".into(),
             msi: true,
@@ -595,6 +605,7 @@ fn render_pages() -> Result<()> {
             id: "1".into(),
             profile: json!({"Brightness":55}),
         });
+        let mut overlays = std::collections::BTreeSet::new();
         for (w, height) in [(1500, 1020), (760, 530)] {
             SetWindowPos(
                 h,
@@ -623,6 +634,9 @@ fn render_pages() -> Result<()> {
                             .any(|spot| spot.action == Act::Command("close"))
                     );
                     for spot in &surf.u.spots {
+                        if let Act::Place(o, _) = spot.action {
+                            overlays.insert(o);
+                        }
                         assert!(
                             spot.rect.0 >= 0.
                                 && spot.rect.right() <= surf.u.w + 0.01
@@ -645,6 +659,16 @@ fn render_pages() -> Result<()> {
                 }
             }
         }
+        assert_eq!(
+            overlays,
+            [
+                Overlay::Counter,
+                Overlay::Timer,
+                Overlay::Aim,
+                Overlay::Inset
+            ]
+            .into()
+        );
         s.page = 0;
         s.snap.hdr = Some(true);
         s.snap.active = None;
@@ -705,17 +729,35 @@ fn render_pages() -> Result<()> {
         test_state.online = true;
         let (tx, rx) = std::sync::mpsc::channel();
         test_state.engine.tx = tx;
-        u.drag = Some(view::Spot {
-            rect: R(0., 0., 200., 32.),
-            action: Act::Coordinate(Overlay::Counter, 0, 67, 33),
+        let screen = R(30., 10., 320., 180.);
+        let placement =
+            view::Placement::new(screen, (36., 22.), test_state.coordinates(Overlay::Counter));
+        u.spots.push(view::Spot {
+            rect: R(30., 50., 320., 140.),
+            action: Act::Place(Overlay::Counter, placement),
         });
-        u.motion(&mut test_state, 90., 16.)?;
-        u.motion(&mut test_state, 191., 16.)?;
+        u.pointer = (placement.marker.0 + 2., placement.marker.1 + 4.);
+        u.mouse_down(&mut test_state, canvas)?;
+        assert_eq!(test_state.coordinates(Overlay::Counter).0, [102, 38]);
+        u.motion(&mut test_state, 400., 220.)?;
+        assert!(rx.try_recv().is_err());
+        u.key(&mut test_state, VK_ESCAPE, false)?;
+        u.mouse_up(&mut test_state, canvas)?;
+        assert!(rx.try_recv().is_err());
+        u.pointer = (349., 189.);
+        u.mouse_down(&mut test_state, canvas)?;
+        u.motion(&mut test_state, 360., -10.)?;
         assert!(rx.try_recv().is_err());
         u.mouse_up(&mut test_state, canvas)?;
         assert!(matches!(
             rx.try_recv()?,
-            Job::Position(Overlay::Counter, 67, 19)
+            Job::Position(Overlay::Counter, 205, 0)
+        ));
+        u.key(&mut test_state, VK_DOWN, false)?;
+        test_state.finish_move()?;
+        assert!(matches!(
+            rx.try_recv()?,
+            Job::Position(Overlay::Counter, 205, 1)
         ));
         assert!(rx.try_recv().is_err());
         let mut monitor = Mock::new();
@@ -944,12 +986,12 @@ fn scrolling_and_dragging() -> Result<()> {
     let vp = ui.viewport(view::Region::Page);
     let (size, ratio) = view::thumb(vp.3, ui.max);
     let y = vp.1 + ratio * ui.scroll;
-    let bar = view::Spot {
+    ui.drag = Some(view::Spot {
         rect: R(990., y, 12., size),
         action: Act::Scroll(view::Region::Page),
-    };
+    });
     ui.thumb_offset = 9.;
-    ui.slide(&mut state, &bar, 996., y + 9.)?;
+    ui.motion(&mut state, 996., y + 9.)?;
     assert!((ui.scroll - 48.).abs() < 0.01);
     Ok(())
 }
@@ -1312,36 +1354,29 @@ fn six_axis_preserves_neighbors() -> Result<()> {
     Ok(())
 }
 #[test]
-fn position_sliders_are_independent_and_bounded() -> Result<()> {
-    let mut s = State::new(null_mut(), null_mut(), false);
-    let (tx, _rx) = std::sync::mpsc::channel();
-    s.engine.tx = tx;
-    s.online = true;
+fn overlay_placement_preserves_grip_and_reaches_edges() {
+    let screen = R(20., 48., 360., 202.5);
     for o in [
         Overlay::Counter,
+        Overlay::Timer,
         Overlay::Aim,
         Overlay::Inset,
-        Overlay::Timer,
     ] {
-        let (pos, limits) = s.coordinates(o);
-        for i in 0..2 {
-            assert_eq!(pos[i], limits[i] / 2);
-            let a = Act::Coordinate(o, i, limits[i], pos[i]);
-            a.adjust(&mut s, |_, hi, _| hi + 1)?;
-            assert_eq!(s.coordinates(o).0[i], limits[i]);
-            a.adjust(&mut s, |_, _, v| v - 1)?;
-            assert_eq!(s.coordinates(o).0[i], limits[i] - 1);
-            assert!(s.pending.is_empty());
-            s.finish_move()?;
-            let j = s.pending.pop_front().unwrap();
-            assert!(matches!(j,Job::Position(id,_,_) if id==o));
-            s.finish(j, Ok(Event::Sent))?;
+        let (w, h) = o.bounds(0);
+        let size = if o == Overlay::Inset {
+            (90., 50.625)
+        } else {
+            (36., 22.)
+        };
+        for xy in [[0, 0], [w / 2, h / 2], [w, h]] {
+            let mut p = view::Placement::new(screen, size, (xy, [w, h]));
+            let (x, y) = (p.marker.0 + 2., p.marker.1 + 5.);
+            p.grab((x, y));
+            assert_eq!(p.position((x, y)), xy);
+            assert_eq!(p.position((-10., 0.)), [0, 0]);
+            assert_eq!(p.position((400., 300.)), [w, h]);
         }
     }
-    s.snap.values.insert("PIPSize".into(), 2);
-    assert_eq!(s.coordinates(Overlay::Inset).0, [1408, 792]);
-    assert!(s.pending.is_empty() && s.drafts.is_empty());
-    Ok(())
 }
 #[test]
 fn timer_and_overlay_commands() -> Result<()> {
@@ -1356,5 +1391,11 @@ fn timer_and_overlay_commands() -> Result<()> {
     Overlay::Aim.send(&mut m, 1250, 684)?;
     assert_eq!(m.writes[1], b"5b002<1250068400000000000\r");
     assert!(Overlay::Aim.send(&mut m, 2501, 684).is_err());
+    m.values.insert("FPSCounterLoc".into(), 4);
+    m.values.insert("GameTimerCounterLoc".into(), 4);
+    Overlay::Counter.send(&mut m, 120, 70)?;
+    Overlay::Timer.send(&mut m, 202, 77)?;
+    assert_eq!(m.writes[2], b"5b002?0120007000000000000\r");
+    assert_eq!(m.writes[3], b"5b002>0202007700000000000\r");
     Ok(())
 }

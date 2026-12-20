@@ -362,7 +362,9 @@
     "Gamma": "Change the brightness of midtones while keeping black and white endpoints.",
     "TypeCKVMSetting": "Choose which upstream USB port to use with this video input.",
     "GameTimer": "Start a saved countdown or turn the timer off.",
-    "FPSCounterLoc": "Choose Custom to move the counter with the position sliders."
+    "GameTimerCounterLoc": "Choose Custom, then drag the timer on the monitor preview.",
+    "PIPLoc": "Choose Custom, then drag the inset in Screen layout.",
+    "FPSCounterLoc": "Choose Custom, then drag the counter on the monitor preview. Use the arrow keys for small adjustments."
   },
   "icons": {
     "Picture": "",
