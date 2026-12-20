@@ -1,0 +1,60 @@
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Select stable Rust for Windows x64
+        run: rustup default stable-x86_64-pc-windows-msvc
+
+      - name: Test and build
+        shell: pwsh
+        run: |
+          ./build.ps1
+          $exe = Get-Item 'target/release/OpenGamingControl.exe'
+          $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          if (!$version -or $exe.VersionInfo.ProductVersion -ne $version) {
+            throw 'The EXE version does not match Cargo.toml.'
+          }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") {
+            throw "Expected the release tag v$version."
+          }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: OpenGamingControl-win-x64
+          path: target/release/OpenGamingControl.exe
+          if-no-files-found: error
+          overwrite: true
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: OpenGamingControl-win-x64
+
+      - name: Publish the standalone EXE
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" OpenGamingControl.exe \
+            --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
