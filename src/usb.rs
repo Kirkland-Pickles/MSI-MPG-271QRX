@@ -149,12 +149,10 @@ pub struct Usb {
 impl Usb {
     pub fn open() -> Result<Self> {
         let lock = Lock::acquire(r"Local\OpenMonitorControl-1462-3fa4")?;
-        let mut dev = Self {
+        Ok(Self {
             file: Self::open_file()?,
             _lock: lock,
-        };
-        dev.verify_model()?;
-        Ok(dev)
+        })
     }
     fn open_file() -> Result<OwnedHandle> {
         let paths = enumerate(true)?;
@@ -183,13 +181,6 @@ impl Usb {
             "Unsupported monitor connected"
         );
         Ok(file)
-    }
-    fn verify_model(&mut self) -> Result<()> {
-        ensure!(
-            self.query("00140")? == b"00\xaf",
-            "Unsupported monitor connected"
-        );
-        Ok(())
     }
     fn send_packet(&self, data: &[u8]) -> Result<()> {
         ensure!(data.len() <= 63, "Invalid output size");
@@ -241,7 +232,7 @@ impl Transport for Usb {
     fn reconnect(&mut self) -> Result<()> {
         self.check()?;
         self.file = Self::open_file()?;
-        self.verify_model()
+        Ok(())
     }
     fn read_led(&mut self) -> Result<[u8; 168]> {
         let _locks = Lock::exchange()?;
