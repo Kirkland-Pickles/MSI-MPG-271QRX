@@ -356,6 +356,7 @@ pub struct Saved {
 pub type Layouts = BTreeMap<String, Saved>;
 #[derive(Default, Debug, Clone)]
 pub struct Display {
+    pub id: isize,
     pub name: String,
     pub msi: bool,
     pub bounds: [i32; 4],
@@ -387,6 +388,7 @@ pub fn displays() -> Vec<Display> {
                         }
                     }
                     (*(p as *mut Vec<Display>)).push(Display {
+                        id: h as isize,
                         name: string(&m.szDevice),
                         bounds: edges(m.monitorInfo.rcMonitor),
                         work: edges(m.monitorInfo.rcWork),

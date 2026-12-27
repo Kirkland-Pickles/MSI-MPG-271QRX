@@ -1,4 +1,5 @@
 use crate::{
+    ddc,
     desktop::Plan,
     profile::*,
     protocol::*,
@@ -29,6 +30,7 @@ pub enum Job {
 #[derive(Debug)]
 pub enum Event {
     State(Snapshot),
+    Basic(Snapshot, anyhow::Error),
     Captured(Profile, Snapshot),
     Profiles(Vec<(Profile, &'static str)>, Snapshot),
     Key(bool),
@@ -68,13 +70,27 @@ impl Engine {
                                 .join("\n");
                             Event::Placed(count - failed, count, detail)
                         }),
-                        _ => Usb::open().and_then(|mut usb| execute(&mut usb, &job)),
+                        _ => run(&job),
                     };
                     send(result)
                 }
             });
         }
         Self { tx, rx }
+    }
+}
+fn run(job: &Job) -> Result<Event> {
+    let error = match Usb::open() {
+        Ok(mut usb) => return execute(&mut usb, job),
+        Err(error) => error,
+    };
+    match job {
+        Job::Refresh => match ddc::read() {
+            Ok(snapshot) => Ok(Event::Basic(snapshot, error)),
+            _ => Err(error),
+        },
+        Job::Write(v) => ddc::write(v).map(|()| Event::Changed(v.clone())),
+        _ => Err(error),
     }
 }
 pub fn execute(t: &mut dyn Transport, job: &Job) -> Result<Event> {

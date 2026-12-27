@@ -121,6 +121,9 @@ pub fn single_display<T>(mut ids: Vec<T>) -> Result<T> {
         _ => Err(DisplayIssue::Ambiguous.into()),
     }
 }
+pub fn connected() -> bool {
+    enumerate(true).is_ok_and(|paths| paths.len() == 1)
+}
 pub fn display() -> Result<String> {
     single_display(enumerate(false)?)
 }

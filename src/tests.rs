@@ -578,6 +578,15 @@ fn render_pages() -> Result<()> {
         let mut surf = Surface::new(h, false);
         let mut tray = Surface::new(h, true);
         surf.paint(&s)?;
+        s.snap.values = one("Brightness", 40);
+        s.snap.hdr = Some(false);
+        surf.paint(&s)?;
+        assert!(
+            surf.u
+                .spots
+                .iter()
+                .any(|v| matches!(&v.action, Act::Slider(k, ..) if k == "Brightness"))
+        );
         s.online = true;
         s.snap = read_all(&mut Mock::new())?;
         s.timer = true;
@@ -593,6 +602,7 @@ fn render_pages() -> Result<()> {
             s.snap.values.insert(key.into(), n);
         }
         s.workspace.screens.push(desktop::Display {
+            id: 0,
             name: "Test".into(),
             msi: true,
             bounds: [0, 0, 2560, 1440],
@@ -870,6 +880,16 @@ fn stale_button_presses_and_disconnect() -> Result<()> {
     assert!(s.drafts.is_empty() && s.flush_at.is_none());
     assert!(!s.online && !s.pressed);
     assert!(key(&mut s, 1, true)?.is_none());
+    let basic = Snapshot {
+        values: one("Brightness", 40),
+        hdr: Some(false),
+        ..Default::default()
+    };
+    let unplugged = anyhow::anyhow!("USB disconnected");
+    s.finish(Job::Refresh, Ok(Event::Basic(basic, unplugged)))?;
+    assert!(!s.online && s.connection == "USB disconnected");
+    s.stage("Brightness", 55)?;
+    assert!(s.stage("InputSource", 1).is_err());
     Ok(())
 }
 

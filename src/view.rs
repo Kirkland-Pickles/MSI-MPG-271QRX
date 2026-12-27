@@ -1150,8 +1150,10 @@ impl View<'_> {
             }
         }
         let i = s.tabs[s.page];
+        let tab = tabs.get(i).map_or("", |v| v.as_str());
+        let basic = tab == "Picture" && !s.snap.values.is_empty();
         self.y += 6.;
-        if !searching && (s.online || s.page == 7) && !tabs.is_empty() {
+        if !searching && (!s.snap.values.is_empty() || s.page == 7) && !tabs.is_empty() {
             self.c
                 .block(R(self.x, self.y + 39., self.w, 1.), 0., t.edge);
             let mut x = self.x;
@@ -1223,7 +1225,7 @@ impl View<'_> {
                 self.y += 66.
             }
         } else {
-            if !s.online && s.page != 8 {
+            if !s.online && !basic && s.page != 8 {
                 self.card("Monitor connection");
                 let r = self.space(175.);
                 let img = (r.2 * 0.34).min(198.);
@@ -1257,8 +1259,8 @@ impl View<'_> {
                 );
                 self.end()
             }
-            if s.online || matches!(s.page, 6..=9) {
-                self.body(tabs.get(i).map_or("", |v| v.as_str()))
+            if s.online || basic || matches!(s.page, 6..=9) {
+                self.body(tab)
             }
         }
         self.finish_panel();
@@ -1370,7 +1372,7 @@ impl View<'_> {
         self.w = 326.;
         self.y = 44.;
         c.frame(R(12., 44., 326., self.u.h - 102.), 7., t.card, t.edge);
-        if s.online {
+        if !s.snap.values.is_empty() {
             for k in ["Brightness", "Contrast", "Sharpness"] {
                 if s.snap.values.contains_key(k) {
                     self.setting(k)

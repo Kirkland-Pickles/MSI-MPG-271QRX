@@ -591,7 +591,7 @@ impl State {
     }
     pub fn stage(&mut self, k: &str, v: i32) -> Result<()> {
         ensure!(
-            self.online && !self.busy() && self.snap.available(k) && valid(k, v),
+            !self.busy() && self.snap.available(k) && valid(k, v),
             "The setting is unavailable in this monitor mode."
         );
         if k == "GameTimer" && v > 0 {
@@ -777,6 +777,11 @@ impl State {
                 }
             }
             Event::Lighting(l) => self.snap.lighting = Some(l),
+            Event::Basic(snapshot, err) => {
+                self.finish(j, Err(err))?;
+                self.windows_hdr = snapshot.hdr;
+                self.snap = snapshot;
+            }
             Event::Changed(v) => {
                 self.snap.values.extend(v);
             }

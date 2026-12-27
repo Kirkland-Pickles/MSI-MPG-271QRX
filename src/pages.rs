@@ -12,38 +12,40 @@ impl View<'_> {
         let t = self.t;
         let p = s.page;
         match p {
-            0 if s.online => {
+            0 => {
                 self.card("Picture mode");
-                let mut items = Options::new();
-                let mut index = usize::MAX;
-                for (k, n) in picture_modes(s.snap.hdr) {
-                    if s.snap.field().ok() == Some(k) && s.current(k) == Some(n) {
-                        index = items.len();
+                if s.online {
+                    let mut items = Options::new();
+                    let mut index = usize::MAX;
+                    for (k, n) in picture_modes(s.snap.hdr) {
+                        if s.snap.field().ok() == Some(k) && s.current(k) == Some(n) {
+                            index = items.len();
+                        }
+                        items.push((
+                            format!(
+                                "{} · {}",
+                                if k == GAME { "Game" } else { "Pro" },
+                                value(k, n)
+                            ),
+                            Mode(k.into(), n),
+                        ));
                     }
-                    items.push((
-                        format!(
-                            "{} · {}",
-                            if k == GAME { "Game" } else { "Pro" },
-                            value(k, n)
-                        ),
-                        Mode(k.into(), n),
-                    ));
+                    let signal = s
+                        .snap
+                        .hdr
+                        .map(|v| if v { "HDR" } else { "SDR" })
+                        .unwrap_or("Unknown signal");
+                    let hz = s
+                        .current("RefreshRateHz")
+                        .map(|v| format!(" · {v} Hz"))
+                        .unwrap_or_default();
+                    let source = s
+                        .current("InputSource")
+                        .map(|v| format!("{} · ", value("InputSource", v)))
+                        .unwrap_or_default();
+                    let r = self.row("Preset", &format!("{source}{signal}{hz}"), 215.);
+                    self.combo(r, 215., items, index, !s.busy());
                 }
-                let signal = s
-                    .snap
-                    .hdr
-                    .map(|v| if v { "HDR" } else { "SDR" })
-                    .unwrap_or("Unknown signal");
-                let hz = s
-                    .current("RefreshRateHz")
-                    .map(|v| format!(" · {v} Hz"))
-                    .unwrap_or_default();
-                let source = s
-                    .current("InputSource")
-                    .map(|v| format!("{} · ", value("InputSource", v)))
-                    .unwrap_or_default();
-                let r = self.row("Preset", &format!("{source}{signal}{hz}"), 215.);
-                self.combo(r, 215., items, index, !s.busy());
                 if tab == "Picture" {
                     self.anchor("Windows HDR");
                     if let Some(enabled) = s.windows_hdr {
@@ -105,7 +107,7 @@ impl View<'_> {
             9 => return self.saved_page(),
             _ => {}
         }
-        if s.online {
+        if s.online || p == 0 {
             for sec in &DATA.pages[p].sections {
                 if sec.tab != tab {
                     continue;

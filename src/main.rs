@@ -2,6 +2,7 @@
 mod actions;
 mod catalog;
 mod composition;
+mod ddc;
 mod desktop;
 mod engine;
 mod input;
@@ -262,7 +263,7 @@ fn quick(s: &State, toggle: bool) {
         let a = m.rcWork;
         let dpi = scale(h);
         let w = (350. * dpi) as i32;
-        let height = (if s.online { 217. } else { 190. } * dpi) as i32;
+        let height = (if s.snap.values.is_empty() { 190. } else { 217. } * dpi) as i32;
         let x = (pt.x - w / 2).min(a.right - w - 10).max(a.left + 8);
         let y = if pt.y < a.top {
             a.top + 8
@@ -474,6 +475,7 @@ impl App {
                 && (linked
                     || key
                     || unsafe { IsWindowVisible(s.hwnd) != 0 || IsWindowVisible(s.tray) != 0 })
+                && (s.snap.values.is_empty() || usb::connected())
             {
                 s.refresh()
             }
